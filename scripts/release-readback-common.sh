@@ -33,6 +33,24 @@ github_release_by_tag() {
   jq -c '.[0]' <<<"${matches}"
 }
 
+# Prints the file size in bytes using BSD stat on macOS or GNU stat on Linux.
+file_size_bytes() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    stat -f '%z' -- "$1"
+  else
+    stat -c '%s' -- "$1"
+  fi
+}
+
+# Prints the lowercase SHA-256 hex digest of a file.
+file_sha256_hex() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 -- "$1" | awk '{ print tolower($1) }'
+  else
+    sha256sum -- "$1" | awk '{ print tolower($1) }'
+  fi
+}
+
 # Prints the JSON list of {name, size, digest} that GitHub must report for
 # the given local release files.
 release_asset_expectations() {
@@ -41,8 +59,8 @@ release_asset_expectations() {
   local hash
   local entries='[]'
   for path in "$@"; do
-    size="$(stat -f '%z' -- "${path}")" || return 1
-    hash="$(shasum -a 256 -- "${path}" | awk '{ print tolower($1) }')" || return 1
+    size="$(file_size_bytes "${path}")" || return 1
+    hash="$(file_sha256_hex "${path}")" || return 1
     [[ "${hash}" =~ ^[0-9a-f]{64}$ ]] || return 1
     entries="$(jq -c \
       --arg name "$(basename "${path}")" \

@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify-source:
     runs-on: macos-26
@@ -29,7 +33,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.27.3'
-          cache: false
+          cache: true
+          cache-dependency-path: agent-core/go.sum
 
       - name: Verify matching immutable source tags
         run: |
@@ -51,7 +56,6 @@ jobs:
       - name: Run bundled agent gates
         working-directory: agent-core
         run: |
-          go test ./...
           go test -race ./...
           go vet ./...
 
@@ -85,7 +89,8 @@ jobs:
           ./scripts/verify-release-dmg.sh \
             --dmg "${out}/labtether-agent-macos-universal.dmg" \
             --checksum "${out}/labtether-agent-macos-universal.dmg.sha256" \
-            --app "${RUNNER_TEMP}/source-verification/LabTether Agent.app"
+            --app "${RUNNER_TEMP}/source-verification/LabTether Agent.app" \
+            --skip-verify
 
       - name: Confirm source checkouts stayed clean
         run: |

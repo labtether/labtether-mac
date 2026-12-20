@@ -10,6 +10,7 @@ VOLUME_NAME="LabTether Agent"
 APP_PATH=""
 OUTPUT_PATH=""
 WORK_DIR=""
+ZLIB_LEVEL="${LABTETHER_DMG_ZLIB_LEVEL:-9}"
 
 cleanup() {
   if [[ -n "${WORK_DIR}" && -d "${WORK_DIR}" && ! -L "${WORK_DIR}" ]]; then
@@ -28,7 +29,8 @@ usage() {
   printf '%s\n' \
     'Usage: scripts/build-dmg.sh --app "PATH/LabTether Agent.app" --output PATH.dmg' \
     '' \
-    'The output file must not exist yet. Its folder must exist.' >&2
+    'The output file must not exist yet. Its folder must exist.' \
+    'Set LABTETHER_DMG_ZLIB_LEVEL (1-9, default 9) to override compression level.' >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+[[ "${ZLIB_LEVEL}" =~ ^[1-9]$ ]] || fail "LABTETHER_DMG_ZLIB_LEVEL must be an integer from 1 to 9"
 [[ -n "${APP_PATH}" && -d "${APP_PATH}" && ! -L "${APP_PATH}" ]] \
   || fail "the app must be a non-symlink application bundle"
 [[ "$(basename "${APP_PATH}")" == "${APP_NAME}" ]] || fail "the app must be named ${APP_NAME}"
@@ -69,7 +72,7 @@ until hdiutil create -quiet \
   -srcfolder "${STAGE_DIR}" \
   -fs HFS+ \
   -format UDZO \
-  -imagekey zlib-level=9 \
+  -imagekey "zlib-level=${ZLIB_LEVEL}" \
   "${IMAGE_PATH}"; do
   (( attempt < 3 )) || fail "hdiutil could not create the disk image"
   attempt=$((attempt + 1))

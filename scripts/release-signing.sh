@@ -25,8 +25,30 @@ check_app_archive_entries() {
   local entry_list="${work_dir}/entries.txt"
   local detail_list="${work_dir}/entry-details.txt"
   local entry
-  tar -tzf "${archive}" >"${entry_list}" || fail "archive could not be listed"
-  tar -tvzf "${archive}" >"${detail_list}" || fail "archive could not be listed"
+  LC_ALL=C tar -tvzf "${archive}" >"${detail_list}" || fail "archive could not be listed"
+  [[ -s "${detail_list}" ]] || fail "archive is empty"
+  if awk 'substr($1, 1, 1) != "d" && substr($1, 1, 1) != "-" { found=1 } END { exit(found ? 0 : 1) }' "${detail_list}"; then
+    fail "archive contains a link or special-file entry"
+  fi
+  if grep -Eq ' -> | link to ' "${detail_list}"; then
+    fail "archive contains a symlink or hard link"
+  fi
+  # Parse BSD and GNU tar -tvzf headers in one pass; avoid {n} for mawk compatibility.
+  if ! awk '
+    {
+      line = $0
+      bsd = "^[d-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][+@.]?[ ]+[0-9]+[ ]+[^ ]+[ ]+[^ ]+[ ]+[0-9]+[ ]+[A-Z][a-z][a-z][ ]+[0-9][0-9]?[ ]+([0-9][0-9]:[0-9][0-9]|[0-9][0-9][0-9][0-9])[ ]"
+      gnu = "^[d-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][rwxstST-][+@.]?[ ]+[^ ]+/[^ ]+[ ]+[0-9]+[ ]+[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ ]+[0-9][0-9]:[0-9][0-9][ ]"
+      if (sub(bsd, "", line) == 1 || sub(gnu, "", line) == 1) {
+        print line
+      } else {
+        bad = 1
+      }
+    }
+    END { exit(bad ? 1 : 0) }
+  ' "${detail_list}" >"${entry_list}"; then
+    fail "archive listing could not be parsed"
+  fi
   [[ -s "${entry_list}" ]] || fail "archive is empty"
   if [[ -n "$(LC_ALL=C sort "${entry_list}" | uniq -d)" ]]; then
     fail "archive contains duplicate entries"
@@ -41,12 +63,6 @@ check_app_archive_entries() {
       *) fail "archive contains an unexpected top-level entry" ;;
     esac
   done <"${entry_list}"
-  if awk 'substr($1, 1, 1) != "d" && substr($1, 1, 1) != "-" { found=1 } END { exit(found ? 0 : 1) }' "${detail_list}"; then
-    fail "archive contains a link or special-file entry"
-  fi
-  if grep -Eq ' -> | link to ' "${detail_list}"; then
-    fail "archive contains a symlink or hard link"
-  fi
 }
 
 # Extracts a checked app archive into an empty directory and fails when the

@@ -108,8 +108,8 @@ final class StateFromStatusTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: python), "no python3 to serve the status")
         let agent = try SilentAgentFixture(child: .enrollsSilently, servesStatus: "connected", python: python)
         defer { agent.cleanup() }
-        agent.settings.agentPort = String(Int.random(in: 20_000...45_000))
-        try await agent.startAndWait { !agent.enrollmentFileExists }
+        try await agent.startAndWait { !agent.enrollmentFileExists && agent.servedPort != nil }
+        agent.settings.agentPort = try XCTUnwrap(agent.servedPort)
         agent.client.start(settings: agent.settings)
         try await agent.waitUntil(seconds: 15) { agent.keychainToken == nil }
         XCTAssertTrue(agent.client.isReachable)
@@ -182,6 +182,7 @@ final class StateFromStatusTests: XCTestCase {
 
         try agent.feed("connected")
         XCTAssertEqual(agent.sent, [.enrolled, .connected])
+        try agent.releaseGoConnectedLog()
         try await agent.waitUntil {
             agent.logBuffer.logLines.contains { $0.raw.contains("agentws: connected to") }
         }
@@ -205,11 +206,25 @@ private final class SilentAgentFixture {
         case enrollsThenCrashes
         case enrollsWithGoLines
 
-        func script(serving directory: URL?, python: String) -> String {
+        func script(serving directory: URL?, python: String, portFile: URL, gateFile: URL) -> String {
             let save = "umask 077; printf 'issued-agent-value\\n' > \"$LABTETHER_TOKEN_FILE\""
             let use = "rm -f \"$LABTETHER_ENROLLMENT_TOKEN_FILE\""
-            let wait = directory.map {
-                "exec \(python) -m http.server \"$AGENT_PORT\" --bind 127.0.0.1 --directory '\($0.path)'"
+            let wait = directory.map { site -> String in
+                let quotedSite = SilentAgentFixture.shellQuoted(site.path)
+                let quotedPort = SilentAgentFixture.shellQuoted(portFile.path)
+                return """
+                exec \(python) - \(quotedSite) \(quotedPort) <<'PY'
+                import functools, http.server, os, sys
+                directory, port_file = sys.argv[1], sys.argv[2]
+                handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
+                server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+                tmp = port_file + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(str(server.server_address[1]))
+                os.replace(tmp, port_file)
+                server.serve_forever()
+                PY
+                """
             } ?? "exec /bin/sleep 30"
             switch self {
             case .waits: return wait
@@ -218,12 +233,13 @@ private final class SilentAgentFixture {
             case .savesTokenThenCrashes: return "\(save)\nexit 3"
             case .enrollsThenCrashes: return "\(save)\n\(use)\nexit 3"
             case .enrollsWithGoLines:
+                let quotedGate = SilentAgentFixture.shellQuoted(gateFile.path)
                 return """
                 \(save)
                 \(use)
                 echo '2026/11/16 10:00:00 agent: removed consumed enrollment token file' >&2
                 echo '2026/11/16 10:00:00 agent: enrolled successfully as nas01' >&2
-                sleep 1
+                while [ ! -e \(quotedGate) ]; do sleep 0.02; done
                 echo '2026/11/16 10:00:01 agentws: connected to wss://localhost:8443/ws/agent' >&2
                 \(wait)
                 """
@@ -234,6 +250,8 @@ private final class SilentAgentFixture {
     private let suite = "LabTetherAgentTests.StateFromStatus.\(UUID().uuidString)"
     private let store: UserDefaults
     private let root: URL
+    private let portFile: URL
+    private let gateFile: URL
     let settings: AgentSettings
     let state = AgentStatus()
     let logBuffer = LogBuffer()
@@ -247,6 +265,8 @@ private final class SilentAgentFixture {
         store = try XCTUnwrap(UserDefaults(suiteName: suite))
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("labtether-state-from-status-\(UUID().uuidString)")
+        portFile = root.appendingPathComponent("agent-port")
+        gateFile = root.appendingPathComponent("log-gate")
         let binary = root.appendingPathComponent("stand-in-agent")
         settings = AgentSettings(testSettingsStore: store, appSupportDirectory: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -257,7 +277,7 @@ private final class SilentAgentFixture {
             try StatusFixtures.data(fixture).write(to: site.appendingPathComponent("agent/status"))
             served = site
         }
-        try Data("#!/bin/sh\n\(child.script(serving: served, python: python))\n".utf8).write(to: binary)
+        try Data("#!/bin/sh\n\(child.script(serving: served, python: python, portFile: portFile, gateFile: gateFile))\n".utf8).write(to: binary)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
         settings.enrollmentToken = Self.enrollmentValue
 
@@ -278,6 +298,23 @@ private final class SilentAgentFixture {
             self?.sent.append(event)
         }
         follow = owner.followRuntime(client.runtime)
+    }
+
+    var servedPort: String? {
+        guard let text = try? String(contentsOf: portFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              let port = Int(text), (1...65535).contains(port) else {
+            return nil
+        }
+        return String(port)
+    }
+
+    func releaseGoConnectedLog() throws {
+        try Data().write(to: gateFile)
+    }
+
+    private static func shellQuoted(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
     var keychainToken: String? { settings.bootstrapSecrets.load(account: AgentSettings.enrollmentTokenAccount) }

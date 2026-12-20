@@ -13,6 +13,8 @@ CONFIRM_PUBLISH=""
 DRY_RUN=false
 
 DRAFT_MAY_EXIST=false
+VERIFY_TEMP_DIR=""
+VERIFIED_CHECKSUMS=""
 ARCHIVE_NAME="labtether-agent-macos-universal.tar.gz"
 CHECKSUM_NAME="${ARCHIVE_NAME}.sha256"
 DMG_NAME="labtether-agent-macos-universal.dmg"
@@ -20,8 +22,13 @@ DMG_CHECKSUM_NAME="${DMG_NAME}.sha256"
 
 # shellcheck source=scripts/release-readback-common.sh
 source "${SCRIPT_DIR}/release-readback-common.sh"
+# shellcheck source=scripts/release-signing.sh
+source "${SCRIPT_DIR}/release-signing.sh"
 
 cleanup() {
+  if [[ -n "${VERIFY_TEMP_DIR}" && -d "${VERIFY_TEMP_DIR}" && ! -L "${VERIFY_TEMP_DIR}" ]]; then
+    rm -rf -- "${VERIFY_TEMP_DIR}"
+  fi
   if [[ "${DRAFT_MAY_EXIST}" == "true" ]]; then
     printf 'Draft creation stopped before verification; an unpublished draft may require manual inspection.\n' >&2
   fi
@@ -39,7 +46,7 @@ usage() {
     'Usage: scripts/publish-local-release.sh --tag vX.Y.Z --agent-repo PATH' \
     '       --release-dir PATH' \
     '       (--confirm-draft vX.Y.Z | --confirm-publish vX.Y.Z)' \
-    '       [--repository OWNER/REPO] [--dry-run]' >&2
+    '       [--verified-checksums PATH] [--repository OWNER/REPO] [--dry-run]' >&2
 }
 
 path_is_within() {
@@ -88,11 +95,94 @@ remote_tag_commit() {
   fi
 }
 
+verify_checksum_file() {
+  local checksum_file="$1"
+  local asset_name="$2"
+  local expected_digest="$3"
+  local line_count
+  local recorded_digest
+  line_count="$(wc -l < "${checksum_file}" | tr -d ' ')"
+  [[ "${line_count}" == "1" ]] || fail "checksum file for ${asset_name} must contain one line"
+  LC_ALL=C grep -Eq "^[0-9a-f]{64}  ${asset_name//./\\.}$" "${checksum_file}" \
+    || fail "checksum file for ${asset_name} has an unexpected format"
+  recorded_digest="$(awk 'NR == 1 { print $1 }' "${checksum_file}")"
+  [[ "${recorded_digest}" == "${expected_digest}" ]] \
+    || fail "checksum file digest mismatch for ${asset_name}"
+}
+
+# Cross-platform check for the CI draft job: verifies every asset matches the
+# SHA-256 digests emitted by the signing job, checks archive entries, and
+# confirms release-provenance.json and Info.plist match the expected release.
+verify_assets_against_checksums() {
+  local manifest="$1"
+  local temp_base="$2"
+  local manifest_lines
+  local index
+  local name
+  local expected_digest
+  local actual_digest
+  local line
+  local line_pattern='^([0-9a-f]{64})  (.+)$'
+  local archive_digest=""
+  local dmg_digest=""
+  local prov_path
+  local plist_path
+  local app_version
+
+  [[ -f "${manifest}" && ! -L "${manifest}" ]] \
+    || fail "verified checksums manifest must be a non-symlink regular file"
+  manifest_lines="$(wc -l < "${manifest}" | tr -d ' ')"
+  [[ "${manifest_lines}" == "4" ]] \
+    || fail "verified checksums manifest must contain exactly four lines"
+  for index in "${!RELEASE_ASSET_NAMES[@]}"; do
+    name="${RELEASE_ASSET_NAMES[$index]}"
+    line="$(sed -n "$((index + 1))p" "${manifest}")"
+    [[ "${line}" =~ ${line_pattern} ]] \
+      || fail "verified checksums manifest has an invalid line"
+    [[ "${BASH_REMATCH[2]}" == "${name}" ]] \
+      || fail "verified checksums manifest has an unexpected asset name or order"
+    expected_digest="${BASH_REMATCH[1]}"
+    actual_digest="$(file_sha256_hex "${RELEASE_DIR}/${name}")" || fail "could not hash ${name}"
+    [[ "${actual_digest}" == "${expected_digest}" ]] \
+      || fail "downloaded ${name} does not match the signing job checksum"
+    case "${name}" in
+      "${ARCHIVE_NAME}") archive_digest="${actual_digest}" ;;
+      "${DMG_NAME}") dmg_digest="${actual_digest}" ;;
+    esac
+  done
+
+  verify_checksum_file "${CHECKSUM_PATH}" "${ARCHIVE_NAME}" "${archive_digest}"
+  verify_checksum_file "${DMG_CHECKSUM_PATH}" "${DMG_NAME}" "${dmg_digest}"
+
+  VERIFY_TEMP_DIR="$(mktemp -d "${temp_base%/}/labtether-verify-manifest.XXXXXX")"
+  chmod 700 "${VERIFY_TEMP_DIR}"
+  check_app_archive_entries "${ARCHIVE_PATH}" "${VERIFY_TEMP_DIR}"
+
+  prov_path="${VERIFY_TEMP_DIR}/release-provenance.json"
+  plist_path="${VERIFY_TEMP_DIR}/Info.plist"
+  tar -xOzf "${ARCHIVE_PATH}" "LabTether Agent.app/Contents/Resources/release-provenance.json" >"${prov_path}" \
+    || fail "release provenance record could not be extracted"
+  tar -xOzf "${ARCHIVE_PATH}" "LabTether Agent.app/Contents/Info.plist" >"${plist_path}" \
+    || fail "app Info.plist could not be extracted"
+  [[ -s "${prov_path}" && -s "${plist_path}" ]] \
+    || fail "release provenance record or Info.plist is empty"
+  jq -e \
+    --arg tag "${TAG}" \
+    --arg wrapper "${WRAPPER_COMMIT}" \
+    --arg agent "${AGENT_COMMIT}" \
+    '.tag == $tag and .wrapper_commit == $wrapper and .agent_commit == $agent' \
+    "${prov_path}" >/dev/null || fail "release provenance mismatch"
+  app_version="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("CFBundleShortVersionString", ""))' "${plist_path}")" \
+    || fail "app Info.plist could not be parsed"
+  [[ "${app_version}" == "${TAG#v}" ]] || fail "app version does not match tag"
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tag) TAG="${2:?--tag requires a value}"; shift 2 ;;
     --agent-repo) AGENT_REPO_INPUT="${2:?--agent-repo requires a value}"; shift 2 ;;
     --release-dir) RELEASE_DIR_INPUT="${2:?--release-dir requires a value}"; shift 2 ;;
+    --verified-checksums) VERIFIED_CHECKSUMS="${2:?--verified-checksums requires a value}"; shift 2 ;;
     --repository) REPOSITORY="${2:?--repository requires a value}"; shift 2 ;;
     --confirm-draft) CONFIRM_DRAFT="${2:?--confirm-draft requires a value}"; shift 2 ;;
     --confirm-publish) CONFIRM_PUBLISH="${2:?--confirm-publish requires a value}"; shift 2 ;;
@@ -171,24 +261,36 @@ elif [[ -n "${CONFIRM_PUBLISH}" ]]; then
 else
   fail "choose exactly one of --confirm-draft or --confirm-publish"
 fi
-for command_name in gh git jq shasum; do
+for command_name in gh git jq; do
   command -v "${command_name}" >/dev/null 2>&1 || fail "a required local publication command is unavailable"
 done
+if ! command -v shasum >/dev/null 2>&1 && ! command -v sha256sum >/dev/null 2>&1; then
+  fail "a SHA-256 command is unavailable"
+fi
+if [[ -n "${VERIFIED_CHECKSUMS}" ]]; then
+  for command_name in tar python3; do
+    command -v "${command_name}" >/dev/null 2>&1 || fail "a required verification command is unavailable"
+  done
+fi
 
 TEMP_BASE="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
 if path_is_within "${TEMP_BASE}" "${REPO_ROOT}" || path_is_within "${TEMP_BASE}" "${AGENT_REPO}"; then
   fail "the temporary directory must be outside both source repositories"
 fi
 
-TMPDIR="${TEMP_BASE}" "${SCRIPT_DIR}/verify-release-archive.sh" \
-  --archive "${ARCHIVE_PATH}" \
-  --checksum "${CHECKSUM_PATH}" \
-  --dmg "${DMG_PATH}" \
-  --dmg-checksum "${DMG_CHECKSUM_PATH}" \
-  --tag "${TAG}" \
-  --wrapper-commit "${WRAPPER_COMMIT}" \
-  --agent-commit "${AGENT_COMMIT}" \
-  --no-run
+if [[ -n "${VERIFIED_CHECKSUMS}" ]]; then
+  verify_assets_against_checksums "${VERIFIED_CHECKSUMS}" "${TEMP_BASE}"
+else
+  TMPDIR="${TEMP_BASE}" "${SCRIPT_DIR}/verify-release-archive.sh" \
+    --archive "${ARCHIVE_PATH}" \
+    --checksum "${CHECKSUM_PATH}" \
+    --dmg "${DMG_PATH}" \
+    --dmg-checksum "${DMG_CHECKSUM_PATH}" \
+    --tag "${TAG}" \
+    --wrapper-commit "${WRAPPER_COMMIT}" \
+    --agent-commit "${AGENT_COMMIT}" \
+    --no-run
+fi
 
 if ! gh auth status --hostname github.com >/dev/null 2>&1; then
   fail "the local GitHub CLI is not authenticated"

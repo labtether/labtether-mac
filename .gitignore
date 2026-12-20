@@ -4,6 +4,7 @@ Thumbs.db
 
 # Swift Package Manager
 .build/
+.build-store/
 .swiftpm/
 Package.resolved
 

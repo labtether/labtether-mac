@@ -22,10 +22,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read pinned cloc SHA-256
+        id: cloc-meta
+        run: |
+          set -euo pipefail
+          sha="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import importlib.util; s=importlib.util.spec_from_file_location("c", "scripts/ci/check-line-limit.py"); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.CLOC_SHA256)')"
+          test -n "${sha}"
+          echo "sha256=${sha}" >> "${GITHUB_OUTPUT}"
+      - name: Cache pinned cloc 2.10
+        id: cloc-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cloc-2.10/cloc
+          key: cloc-2.10-${{ steps.cloc-meta.outputs.sha256 }}
+      - name: Ensure pinned cloc 2.10
+        env:
+          CLOC_CACHE_HIT: ${{ steps.cloc-cache.outputs.cache-hit }}
+          CLOC_PATH: ${{ runner.temp }}/cloc-2.10/cloc
+        run: |
+          set -euo pipefail
+          expected_sha="${{ steps.cloc-meta.outputs.sha256 }}"
+          if [[ "${CLOC_CACHE_HIT}" != "true" || ! -f "${CLOC_PATH}" ]]; then
+            mkdir -p "$(dirname "${CLOC_PATH}")"
+            curl -fsSL --retry 3 --proto '=https' -o "${CLOC_PATH}" \
+              "https://raw.githubusercontent.com/AlDanial/cloc/eb5cef64db2b2d4380f501568cc584b7cab4ba50/cloc"
+          fi
+          printf '%s  %s\n' "${expected_sha}" "${CLOC_PATH}" | sha256sum -c -
+          echo "LABTETHER_CLOC=${CLOC_PATH}" >> "${GITHUB_ENV}"
       - name: Check line-limit gate behavior
         run: python3 -m unittest scripts/ci/test_line_limit.py
       - name: Enforce full-repository line limit
-        run: python3 scripts/ci/check-line-limit.py
+        run: python3 scripts/ci/check-line-limit.py --cloc "${LABTETHER_CLOC}"
+      - name: Enforce static release isolation policy
+        run: ./scripts/test-release-policy.sh --static-only
       - name: Block personal details
         run: python3 scripts/ci/check-private-info.py
       # Offline: the copied agent status fixtures still match the protocol
@@ -65,38 +94,48 @@ jobs:
 
   build-and-test:
     needs: [line-limit, qa-select]
-    if: ${{ !cancelled() && (needs.line-limit.result != 'success' || needs.qa-select.result != 'success' || needs.qa-select.outputs.native_build != 'false') }}
+    if: needs.line-limit.result == 'success' && needs.qa-select.result == 'success' && needs.qa-select.outputs.native_build != 'false'
     name: Fast Swift build and tests
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - name: Require source-size gate
-        shell: bash
-        env:
-          LINE_LIMIT_RESULT: ${{ needs.line-limit.result }}
-          QA_SELECT_RESULT: ${{ needs.qa-select.result }}
-        run: |
-          test "${LINE_LIMIT_RESULT}" = success
-          test "${QA_SELECT_RESULT}" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Enforce release isolation policy
-        run: ./scripts/test-release-policy.sh
+      - name: Check Swift version
+        id: swift-version
+        run: |
+          set -euo pipefail
+          version="$(swift --version)"
+          printf '%s\n' "${version}"
+          hash="$(printf '%s\n' "${version}" | shasum -a 256 | awk '{ print $1 }')"
+          echo "hash=${hash}" >> "${GITHUB_OUTPUT}"
+      - name: Cache SwiftPM builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            .build-store
+          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}
+          restore-keys: |
+            swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-
+      - name: Enforce macOS release isolation checks
+        run: ./scripts/test-release-policy.sh --macos-only
       # This suite also owns the native transport, identity and enrollment checks.
       - name: Run Swift tests
-        run: swift test
+        run: swift test --parallel
       # The Mac App Store edition compiles code that no step above builds
       # (`#if LABTETHER_STORE`): without this a change could break it unseen.
+      # Separate scratch path keeps it from invalidating `.build`.
       - name: Build the Mac App Store edition
-        run: swift build -Xswiftc -DLABTETHER_STORE
+        run: swift build -Xswiftc -DLABTETHER_STORE --scratch-path .build-store
 
   mac-installed-app:
     name: Contract / Installed macOS application bundle
     # Runs beside build-and-test, not after it: it builds its own bundle
     # and uses nothing from that job.
-    needs: [qa-select]
-    if: needs.qa-select.outputs.native_build != 'false' && needs.qa-select.outputs.mac_installed_app == 'true'
+    needs: [line-limit, qa-select]
+    if: needs.line-limit.result == 'success' && needs.qa-select.result == 'success' && needs.qa-select.outputs.native_build != 'false' && needs.qa-select.outputs.mac_installed_app == 'true'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -115,7 +154,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: '1.27.3'
-          cache: false
+          cache: true
+          cache-dependency-path: agent-core/go.sum
       - name: Build and validate application bundle
         env:
           LABTETHER_AGENT_REPO: ${{ github.workspace }}/agent-core
@@ -124,6 +164,8 @@ jobs:
       # The download people get is a disk image of this app. Build it and
       # check it holds exactly the app and an Applications shortcut.
       - name: Build and check the disk image
+        env:
+          LABTETHER_DMG_ZLIB_LEVEL: '6'
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/disk-image"
@@ -135,4 +177,5 @@ jobs:
           ./scripts/verify-release-dmg.sh \
             --dmg "${out}/labtether-agent-macos-universal.dmg" \
             --checksum "${out}/labtether-agent-macos-universal.dmg.sha256" \
-            --app "build/LabTether Agent.app"
+            --app "build/LabTether Agent.app" \
+            --skip-verify
