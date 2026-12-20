@@ -229,6 +229,21 @@ if [[ "${EDITION}" == developer-id ]]; then
     CHILD_PIDS+=("$!")
     CHILD_BINARIES+=("${output}")
   done
+elif [[ "${EDITION}" == store ]]; then
+  # Build the Rust monitoring agent alongside the Swift host compile; keep
+  # CARGO_BUILD_JOBS bounded so parallel builds do not starve Swift or spike RAM.
+  cargo_jobs="${CARGO_BUILD_JOBS:-2}"
+  (
+    cd "${AGENT_REPO}/rust"
+    for arch in "${ARCHS[@]}"; do
+      # The Rust agent's macOS build is the monitoring edition: it starts no
+      # program and offers no actions. Release profile: stripped, no debug info.
+      rust_target="${arch/arm64/aarch64}-apple-darwin"
+      CARGO_BUILD_JOBS="${cargo_jobs}" LABTETHER_AGENT_VERSION="${AGENT_VERSION}" \
+        cargo build --locked --release -p labtether-agent-rs --target "${rust_target}"
+    done
+  ) >"${TEMP_DIR}/child-rust.log" 2>&1 &
+  CHILD_PIDS+=("$!")
 fi
 
 (cd "${REPO_ROOT}" && swift "${SWIFT_ARGS[@]}")
@@ -252,6 +267,14 @@ if [[ "${EDITION}" == developer-id ]]; then
     echo "bundled Go agent build failed" >&2
     exit 1
   fi
+elif [[ "${EDITION}" == store ]]; then
+  if ! wait "${CHILD_PIDS[0]}"; then
+    cat "${TEMP_DIR}/child-rust.log" >&2 || true
+    CHILD_PIDS=()
+    echo "bundled Rust agent build failed" >&2
+    exit 1
+  fi
+  CHILD_PIDS=()
 fi
 
 if [[ ! -x "${SWIFT_HOST}" ]]; then
@@ -266,14 +289,7 @@ fi
 if [[ "${EDITION}" == store ]]; then
   for arch in "${ARCHS[@]}"; do
     output="${TEMP_DIR}/labtether-agent-${arch}"
-    # The Rust agent's macOS build is the monitoring edition: it starts no
-    # program and offers no actions. Release profile: stripped, no debug info.
     rust_target="${arch/arm64/aarch64}-apple-darwin"
-    (
-      cd "${AGENT_REPO}/rust"
-      LABTETHER_AGENT_VERSION="${AGENT_VERSION}" \
-        cargo build --locked --release -p labtether-agent-rs --target "${rust_target}"
-    )
     cp "${CARGO_TARGET_DIR:-${AGENT_REPO}/rust/target}/${rust_target}/release/labtether-agent-rs" "${output}"
     # Checked here, unsigned: once signed with com.apple.security.inherit it
     # runs only as the sandboxed app's child.

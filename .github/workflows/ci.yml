@@ -120,16 +120,40 @@ jobs:
           key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift') }}
           restore-keys: |
             swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-version.outputs.hash }}-
-      - name: Enforce macOS release isolation checks
-        run: ./scripts/test-release-policy.sh --macos-only
+      # Run the Mac App Store compile (`#if LABTETHER_STORE`, separate scratch
+      # path so `.build` is never invalidated) alongside the release-policy
+      # DMG checks; both are disjoint and keep `swift test --parallel` uncontended.
+      - name: Enforce macOS release isolation checks and build Store edition
+        run: |
+          set -euo pipefail
+          store_log="$(mktemp "${RUNNER_TEMP}/store-build.XXXXXX.log")"
+          store_pid=""
+          cleanup() {
+            local rc=$?
+            if [[ -n "${store_pid}" ]] && kill -0 "${store_pid}" >/dev/null 2>&1; then
+              kill "${store_pid}" >/dev/null 2>&1 || true
+              wait "${store_pid}" >/dev/null 2>&1 || true
+            fi
+            rm -f -- "${store_log}"
+            exit "${rc}"
+          }
+          trap cleanup EXIT
+          swift build -Xswiftc -DLABTETHER_STORE --scratch-path .build-store >"${store_log}" 2>&1 &
+          store_pid=$!
+          ./scripts/test-release-policy.sh --macos-only
+          store_rc=0
+          wait "${store_pid}" || store_rc=$?
+          store_pid=""
+          echo "::group::Mac App Store edition build log"
+          cat "${store_log}"
+          echo "::endgroup::"
+          if [[ "${store_rc}" -ne 0 ]]; then
+            echo "Mac App Store edition build failed (exit ${store_rc})" >&2
+            exit "${store_rc}"
+          fi
       # This suite also owns the native transport, identity and enrollment checks.
       - name: Run Swift tests
         run: swift test --parallel
-      # The Mac App Store edition compiles code that no step above builds
-      # (`#if LABTETHER_STORE`): without this a change could break it unseen.
-      # Separate scratch path keeps it from invalidating `.build`.
-      - name: Build the Mac App Store edition
-        run: swift build -Xswiftc -DLABTETHER_STORE --scratch-path .build-store
       - name: Save SwiftPM builds cache
         if: github.event_name != 'pull_request' && steps.swift-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
