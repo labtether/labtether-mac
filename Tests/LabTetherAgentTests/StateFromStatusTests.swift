@@ -313,7 +313,7 @@ private final class SilentAgentFixture {
         try Data().write(to: gateFile)
     }
 
-    private static func shellQuoted(_ value: String) -> String {
+    private nonisolated static func shellQuoted(_ value: String) -> String {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
