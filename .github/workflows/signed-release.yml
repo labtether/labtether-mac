@@ -68,6 +68,7 @@ jobs:
           path: wrapper
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check out labtether-agent
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +78,7 @@ jobs:
           path: agent
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check both commits are on main
         shell: bash
@@ -93,7 +95,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.27.3"
-          cache: false
+          cache: true
+          cache-dependency-path: agent/go.sum
 
       - name: Check the release scripts
         run: wrapper/scripts/test-release-policy.sh
@@ -127,6 +130,11 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 90
     environment: mac-release-signing
+    outputs:
+      archive_sha256: ${{ steps.sign.outputs.archive_sha256 }}
+      checksum_sha256: ${{ steps.sign.outputs.checksum_sha256 }}
+      dmg_sha256: ${{ steps.sign.outputs.dmg_sha256 }}
+      dmg_checksum_sha256: ${{ steps.sign.outputs.dmg_checksum_sha256 }}
     steps:
       - name: Check out labtether-mac
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,6 +143,7 @@ jobs:
           path: wrapper
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check out labtether-agent
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,6 +153,7 @@ jobs:
           path: agent
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check both commits are on main
         shell: bash
@@ -164,6 +174,7 @@ jobs:
           path: ${{ runner.temp }}/in
 
       - name: Sign, notarize and check
+        id: sign
         shell: bash
         env:
           MAC_SIGNING_P12_BASE64: ${{ secrets.MAC_SIGNING_P12_BASE64 }}
@@ -181,7 +192,22 @@ jobs:
             --unsigned-app "$RUNNER_TEMP/in/labtether-agent-macos-unsigned-app.tar.gz" \
             --agent-repo agent --output-dir "$RUNNER_TEMP/release-assets" \
             --confirm-sign "$CONFIRM" ${proof[@]+"${proof[@]}"}
-          (cd "$RUNNER_TEMP/release-assets" && shasum -a 256 -- *)
+          assets="$RUNNER_TEMP/release-assets"
+          archive_sha="$(shasum -a 256 "${assets}/labtether-agent-macos-universal.tar.gz" | awk '{ print $1 }')"
+          checksum_sha="$(shasum -a 256 "${assets}/labtether-agent-macos-universal.tar.gz.sha256" | awk '{ print $1 }')"
+          dmg_sha="$(shasum -a 256 "${assets}/labtether-agent-macos-universal.dmg" | awk '{ print $1 }')"
+          dmg_checksum_sha="$(shasum -a 256 "${assets}/labtether-agent-macos-universal.dmg.sha256" | awk '{ print $1 }')"
+          printf '%s  %s\n' \
+            "${archive_sha}" "labtether-agent-macos-universal.tar.gz" \
+            "${checksum_sha}" "labtether-agent-macos-universal.tar.gz.sha256" \
+            "${dmg_sha}" "labtether-agent-macos-universal.dmg" \
+            "${dmg_checksum_sha}" "labtether-agent-macos-universal.dmg.sha256"
+          {
+            printf 'archive_sha256=%s\n' "${archive_sha}"
+            printf 'checksum_sha256=%s\n' "${checksum_sha}"
+            printf 'dmg_sha256=%s\n' "${dmg_sha}"
+            printf 'dmg_checksum_sha256=%s\n' "${dmg_checksum_sha}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Keep the signed assets for the draft
         if: inputs.mode == 'release'
@@ -198,8 +224,8 @@ jobs:
     # maintainer's click on GitHub.
     needs: sign
     if: inputs.mode == 'release'
-    runs-on: macos-26
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -210,6 +236,7 @@ jobs:
           path: wrapper
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check out the labtether-agent tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -219,6 +246,7 @@ jobs:
           path: agent
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check both commits are on main
         shell: bash
@@ -242,9 +270,20 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ARCHIVE_SHA256: ${{ needs.sign.outputs.archive_sha256 }}
+          CHECKSUM_SHA256: ${{ needs.sign.outputs.checksum_sha256 }}
+          DMG_SHA256: ${{ needs.sign.outputs.dmg_sha256 }}
+          DMG_CHECKSUM_SHA256: ${{ needs.sign.outputs.dmg_checksum_sha256 }}
         run: |
           set -Eeuo pipefail
+          manifest="${RUNNER_TEMP}/verified-release-assets.sha256"
+          printf '%s  %s\n' \
+            "${ARCHIVE_SHA256}" "labtether-agent-macos-universal.tar.gz" \
+            "${CHECKSUM_SHA256}" "labtether-agent-macos-universal.tar.gz.sha256" \
+            "${DMG_SHA256}" "labtether-agent-macos-universal.dmg" \
+            "${DMG_CHECKSUM_SHA256}" "labtether-agent-macos-universal.dmg.sha256" > "${manifest}"
           TMPDIR="$RUNNER_TEMP" wrapper/scripts/publish-local-release.sh \
             --tag "$TAG" --agent-repo agent \
             --release-dir "$RUNNER_TEMP/release-assets" \
+            --verified-checksums "${manifest}" \
             --confirm-draft "$CONFIRM"

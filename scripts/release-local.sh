@@ -158,7 +158,7 @@ esac
 [[ "${NOTARY_PROFILE}" =~ ^[A-Za-z0-9._-]+$ ]] \
   || fail "the notary profile selector contains unsupported characters"
 
-for command_name in codesign ditto find git go hdiutil lipo plutil security shasum spctl swift tar xattr xcrun; do
+for command_name in codesign ditto find git go gzip hdiutil lipo plutil security shasum spctl swift tar xattr xcrun; do
   command -v "${command_name}" >/dev/null 2>&1 || fail "a required local release command is unavailable"
 done
 identity_count="$(
@@ -183,8 +183,7 @@ TMPDIR="${TEMP_ROOT}" "${SCRIPT_DIR}/prepare-unsigned-release.sh" \
   --tag "${TAG}" --build-number "${BUILD_NUMBER}" \
   --agent-repo "${AGENT_REPO}" --output-dir "${TEMP_ROOT}/unsigned"
 UNSIGNED_ARCHIVE="${TEMP_ROOT}/unsigned/labtether-agent-macos-unsigned-app.tar.gz"
-check_app_archive_entries "${UNSIGNED_ARCHIVE}" "${TEMP_ROOT}/list"
-extract_app_archive "${UNSIGNED_ARCHIVE}" "${STAGE_DIR}"
+check_and_extract_app_archive "${UNSIGNED_ARCHIVE}" "${TEMP_ROOT}/list" "${STAGE_DIR}"
 check_app_release_record "${STAGE_DIR}/LabTether Agent.app" "${TAG}" "${WRAPPER_COMMIT}" "${AGENT_COMMIT}"
 
 NOTARY_AUTH_ARGS=(--keychain-profile "${NOTARY_PROFILE}")

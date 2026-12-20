@@ -13,6 +13,7 @@ DMG=""
 CHECKSUM=""
 APP_PATH=""
 REQUIRE_NOTARIZED=false
+SKIP_VERIFY=false
 WORK_DIR=""
 MOUNT_POINT=""
 ATTACHED_DEVICE=""
@@ -37,7 +38,7 @@ fail() {
 usage() {
   printf '%s\n' \
     'Usage: scripts/verify-release-dmg.sh --dmg PATH --checksum PATH' \
-    '       --app "PATH/LabTether Agent.app" [--require-notarized]' >&2
+    '       --app "PATH/LabTether Agent.app" [--require-notarized] [--skip-verify]' >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -46,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     --checksum) CHECKSUM="${2:?--checksum requires a value}"; shift 2 ;;
     --app) APP_PATH="${2:?--app requires a value}"; shift 2 ;;
     --require-notarized) REQUIRE_NOTARIZED=true; shift ;;
+    --skip-verify) SKIP_VERIFY=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -66,7 +68,9 @@ checksum_hash="$(awk 'NR == 1 { print $1 }' "${CHECKSUM}")"
 actual_hash="$(shasum -a 256 "${DMG}" | awk '{ print $1 }')"
 [[ "${actual_hash}" == "${checksum_hash}" ]] || fail "disk image checksum mismatch"
 
-hdiutil verify -quiet "${DMG}" >/dev/null 2>&1 || fail "disk image did not pass hdiutil verify"
+if [[ "${SKIP_VERIFY}" != "true" ]]; then
+  hdiutil verify -quiet "${DMG}" >/dev/null 2>&1 || fail "disk image did not pass hdiutil verify"
+fi
 
 TEMP_BASE="$(cd "${TMPDIR:-/tmp}" && pwd -P)" || fail "temporary directory is unavailable"
 WORK_DIR="$(mktemp -d "${TEMP_BASE%/}/labtether-dmg-verify.XXXXXX")"

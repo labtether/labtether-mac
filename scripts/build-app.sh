@@ -150,7 +150,15 @@ TEMP_DIR="${OUTPUT_DIR}/.labtether-app-build"
 rm -rf "${APP_PATH}" "${TEMP_DIR}"
 mkdir -p "${TEMP_DIR}" "${APP_PATH}/Contents/MacOS" "${APP_PATH}/Contents/Resources"
 
+CHILD_PIDS=()
 cleanup() {
+  local pid
+  for pid in ${CHILD_PIDS[@]+"${CHILD_PIDS[@]}"}; do
+    if kill -0 "${pid}" >/dev/null 2>&1; then
+      kill "${pid}" >/dev/null 2>&1 || true
+      wait "${pid}" >/dev/null 2>&1 || true
+    fi
+  done
   rm -rf "${TEMP_DIR}"
 }
 trap cleanup EXIT
@@ -197,10 +205,54 @@ fi
 for arch in "${ARCHS[@]}"; do
   SWIFT_ARGS+=(--arch "${arch}")
 done
+CHILD_BINARIES=()
+if [[ "${EDITION}" == developer-id ]]; then
+  # Build the Go child architectures alongside the Swift host compile; keep
+  # GOMAXPROCS bounded so parallel builds do not starve Swift or spike RAM.
+  go_procs=2
+  if [[ ${#ARCHS[@]} -gt 1 ]]; then
+    go_procs=1
+  fi
+  for arch in "${ARCHS[@]}"; do
+    output="${TEMP_DIR}/labtether-agent-${arch}"
+    go_arch="${arch}"
+    if [[ "${arch}" == "x86_64" ]]; then
+      go_arch="amd64"
+    fi
+    (
+      cd "${AGENT_REPO}"
+      GOMAXPROCS="${go_procs}" CGO_ENABLED=0 GOOS=darwin GOARCH="${go_arch}" \
+        go build -trimpath \
+        -ldflags="-s -w -X main.version=${AGENT_VERSION}" \
+        -o "${output}" ./cmd/labtether-agent
+    ) >"${TEMP_DIR}/child-${arch}.log" 2>&1 &
+    CHILD_PIDS+=("$!")
+    CHILD_BINARIES+=("${output}")
+  done
+fi
+
 (cd "${REPO_ROOT}" && swift "${SWIFT_ARGS[@]}")
 SWIFT_BIN_DIR="$(cd "${REPO_ROOT}" && swift "${SWIFT_ARGS[@]}" --show-bin-path)"
 SWIFT_HOST="${SWIFT_BIN_DIR}/LabTetherAgent"
 RESOURCE_BUNDLE="${SWIFT_BIN_DIR}/LabTetherAgent_LabTetherAgent.bundle"
+
+if [[ "${EDITION}" == developer-id ]]; then
+  child_failed=false
+  for i in "${!ARCHS[@]}"; do
+    arch="${ARCHS[$i]}"
+    pid="${CHILD_PIDS[$i]}"
+    log="${TEMP_DIR}/child-${arch}.log"
+    if ! wait "${pid}"; then
+      child_failed=true
+      cat "${log}" >&2 || true
+    fi
+  done
+  CHILD_PIDS=()
+  if [[ "${child_failed}" == "true" ]]; then
+    echo "bundled Go agent build failed" >&2
+    exit 1
+  fi
+fi
 
 if [[ ! -x "${SWIFT_HOST}" ]]; then
   echo "Swift host binary missing: ${SWIFT_HOST}" >&2
@@ -211,10 +263,9 @@ if [[ ! -d "${RESOURCE_BUNDLE}" ]]; then
   exit 1
 fi
 
-CHILD_BINARIES=()
-for arch in "${ARCHS[@]}"; do
-  output="${TEMP_DIR}/labtether-agent-${arch}"
-  if [[ "${EDITION}" == store ]]; then
+if [[ "${EDITION}" == store ]]; then
+  for arch in "${ARCHS[@]}"; do
+    output="${TEMP_DIR}/labtether-agent-${arch}"
     # The Rust agent's macOS build is the monitoring edition: it starts no
     # program and offers no actions. Release profile: stripped, no debug info.
     rust_target="${arch/arm64/aarch64}-apple-darwin"
@@ -233,21 +284,9 @@ for arch in "${ARCHS[@]}"; do
         exit 1
       }
     fi
-  else
-    go_arch="${arch}"
-    if [[ "${arch}" == "x86_64" ]]; then
-      go_arch="amd64"
-    fi
-    (
-      cd "${AGENT_REPO}"
-      CGO_ENABLED=0 GOOS=darwin GOARCH="${go_arch}" \
-        go build -trimpath \
-        -ldflags="-s -w -X main.version=${AGENT_VERSION}" \
-        -o "${output}" ./cmd/labtether-agent
-    )
-  fi
-  CHILD_BINARIES+=("${output}")
-done
+    CHILD_BINARIES+=("${output}")
+  done
+fi
 
 # Apple wants a sandboxed app's helper executables in Contents/MacOS.
 if [[ "${EDITION}" == store ]]; then

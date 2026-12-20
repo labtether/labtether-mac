@@ -21,6 +21,20 @@ fail() {
   exit 1
 }
 
+RUN_STATIC=true
+RUN_MACOS=true
+case "${1:-}" in
+  "") ;;
+  --static-only) RUN_MACOS=false ;;
+  --macos-only) RUN_STATIC=false ;;
+  *)
+    printf 'Usage: %s [--static-only | --macos-only]\n' "$0" >&2
+    exit 2
+    ;;
+esac
+
+if [[ "${RUN_STATIC}" == "true" ]]; then
+
 for script_path in "${LOCAL_PREPARE}" "${LOCAL_PUBLISH}" "${LOCAL_VERIFY}" "${LOCAL_READBACK}" "${LOCAL_PROVENANCE}" "${LOCAL_BUILD_DMG}" "${LOCAL_VERIFY_DMG}" "${PREPARE_UNSIGNED}" "${SIGNING_COMMON}" "${CI_SIGN}" "${BASH_SOURCE[0]}"; do
   bash -n "${script_path}" || fail "a release script has invalid shell syntax"
 done
@@ -38,6 +52,14 @@ done
 
 grep -Eq '^[[:space:]]+contents:[[:space:]]+read[[:space:]]*$' "${WORKFLOW}" \
   || fail "tag verification workflow must have read-only contents permission"
+grep -Fq 'runs-on: ubuntu-latest' "${WORKFLOW}" \
+  || fail "tag verification workflow must run on ubuntu-latest"
+grep -Fq './scripts/test-release-policy.sh --static-only' "${WORKFLOW}" \
+  || fail "tag verification workflow must run static release policy checks"
+for required_input_check in 'repo_has_forbidden_release_input .' 'repo_has_forbidden_release_input agent-core'; do
+  grep -Fq "${required_input_check}" "${WORKFLOW}" \
+    || fail "tag verification workflow must check forbidden release inputs in both checkouts"
+done
 [[ "$(grep -Ec '^[[:space:]]+fetch-depth:[[:space:]]+0[[:space:]]*$' "${WORKFLOW}")" == "2" ]] \
   || fail "both release source checkouts must fetch tags explicitly"
 # These are literal workflow commands, not shell expansions in this policy test.
@@ -67,8 +89,8 @@ if grep -Eiq 'secrets\.|base64|security[[:space:]]+(import|create-keychain|delet
   fail "local release scripts contain forbidden certificate ingestion or hosted-secret behavior"
 fi
 
-for required_unsigned_text in 'go test ./...' 'go test -race ./...' 'go vet ./...' \
-  'swift test --scratch-path' 'write_release_provenance' 'repo_has_forbidden_release_input' \
+for required_unsigned_text in 'go test -race ./...' 'go vet ./...' \
+  'swift test --parallel --scratch-path' 'write_release_provenance' 'repo_has_forbidden_release_input' \
   '--no-sign'; do
   grep -Fq -- "${required_unsigned_text}" "${PREPARE_UNSIGNED}" \
     || fail "unsigned preparation is missing a required release gate"
@@ -187,7 +209,7 @@ done
 grep -Fq -- '--require-signature --no-run' "${SIGNING_COMMON}" \
   || fail "signing must check the app without starting it"
 for no_run_script in "${CI_SIGN}" "${LOCAL_PUBLISH}"; do
-  grep -Eq '^  --no-run$' "${no_run_script}" \
+  grep -Eq '^ +(  )?--no-run$' "${no_run_script}" \
     || fail "a step that holds a secret or token must verify without starting the app"
 done
 cleanup_line="$(grep -n '^remove_signing_material$' "${CI_SIGN}" | cut -d: -f1)"
@@ -210,6 +232,15 @@ while IFS= read -r main_check_line; do
     (( main_check_line < draft_step_line )) || fail "the draft job must check main before it writes"
   fi
 done < <(grep -n 'merge-base --is-ancestor HEAD FETCH_HEAD' "${SIGNED_WORKFLOW}" | cut -d: -f1)
+draft_section="$(sed -n "${draft_job_line},\$p" "${SIGNED_WORKFLOW}")"
+grep -Fq 'runs-on: ubuntu-latest' <<<"${draft_section}" \
+  || fail "the draft job must run on ubuntu-latest"
+grep -Fq -- '--verified-checksums' <<<"${draft_section}" \
+  || fail "the draft job must verify downloaded assets against signing job checksums"
+for required_output in archive_sha256 checksum_sha256 dmg_sha256 dmg_checksum_sha256; do
+  grep -Fq "needs.sign.outputs.${required_output}" <<<"${draft_section}" \
+    || fail "the draft job must consume sign output ${required_output}"
+done
 
 TAG="v1.2.3"
 ARCHIVE_NAME="labtether-agent-macos-universal.tar.gz"
@@ -284,24 +315,29 @@ if github_release_by_tag labtether/labtether-mac "${TAG}" >/dev/null 2>&1; then
 fi
 unset -f gh
 
-# The v1.7.1 signed path stopped here on macOS 27.2: plutil could not insert
-# keys into a JSON file. Write provenance on this host and read it back the
-# way verify-release-archive.sh does.
-# shellcheck source=scripts/release-provenance.sh
-source "${LOCAL_PROVENANCE}"
-provenance_dir="$(mktemp -d "${TMPDIR:-/tmp}/labtether-provenance-check.XXXXXX")"
-provenance_wrapper="1111111111111111111111111111111111111111"
-provenance_agent="2222222222222222222222222222222222222222"
-write_release_provenance "${provenance_dir}/release-provenance.json" "${TAG}" \
-  "${provenance_wrapper}" "${provenance_agent}" "${provenance_dir}" \
-  || fail "release provenance could not be written on this host"
-[[ "$(plutil -extract tag raw "${provenance_dir}/release-provenance.json")" == "${TAG}" \
-  && "$(plutil -extract wrapper_commit raw "${provenance_dir}/release-provenance.json")" == "${provenance_wrapper}" \
-  && "$(plutil -extract agent_commit raw "${provenance_dir}/release-provenance.json")" == "${provenance_agent}" ]] \
-  || fail "release provenance did not read back"
-rm -rf "${provenance_dir}"
-
 bash "${SCRIPT_DIR}/test-release-source-policy.sh"
-bash "${SCRIPT_DIR}/test-release-dmg.sh"
+fi
+
+if [[ "${RUN_MACOS}" == "true" ]]; then
+  TAG="v1.2.3"
+  # The v1.7.1 signed path stopped here on macOS 27.2: plutil could not insert
+  # keys into a JSON file. Write provenance on this host and read it back the
+  # way verify-release-archive.sh does.
+  # shellcheck source=scripts/release-provenance.sh
+  source "${LOCAL_PROVENANCE}"
+  provenance_dir="$(mktemp -d "${TMPDIR:-/tmp}/labtether-provenance-check.XXXXXX")"
+  provenance_wrapper="1111111111111111111111111111111111111111"
+  provenance_agent="2222222222222222222222222222222222222222"
+  write_release_provenance "${provenance_dir}/release-provenance.json" "${TAG}" \
+    "${provenance_wrapper}" "${provenance_agent}" "${provenance_dir}" \
+    || fail "release provenance could not be written on this host"
+  [[ "$(plutil -extract tag raw "${provenance_dir}/release-provenance.json")" == "${TAG}" \
+    && "$(plutil -extract wrapper_commit raw "${provenance_dir}/release-provenance.json")" == "${provenance_wrapper}" \
+    && "$(plutil -extract agent_commit raw "${provenance_dir}/release-provenance.json")" == "${provenance_agent}" ]] \
+    || fail "release provenance did not read back"
+  rm -rf "${provenance_dir}"
+
+  bash "${SCRIPT_DIR}/test-release-dmg.sh"
+fi
 
 printf 'Release isolation policy passed.\n'

@@ -116,7 +116,7 @@ repo_has_forbidden_release_input "${REPO_ROOT}" \
 repo_has_forbidden_release_input "${AGENT_REPO}" \
   && fail "agent source contains a tracked symlink or certificate/key file"
 
-for command_name in git go lipo plutil swift tar xattr; do
+for command_name in git go gzip lipo plutil swift tar xattr; do
   command -v "${command_name}" >/dev/null 2>&1 || fail "a required release build command is unavailable"
 done
 [[ "$(go version)" == "go version go1.27.3 "* ]] || fail "the Go release builder must be go1.27.3"
@@ -127,13 +127,29 @@ if path_is_within "${TEMP_BASE}" "${REPO_ROOT}" || path_is_within "${TEMP_BASE}"
 fi
 TEMP_ROOT="$(mktemp -d "${TEMP_BASE%/}/labtether-mac-prepare.XXXXXX")"
 chmod 700 "${TEMP_ROOT}"
-mkdir -m 700 "${TEMP_ROOT}/swift-test" "${TEMP_ROOT}/swift-release" "${TEMP_ROOT}/stage"
+mkdir -m 700 "${TEMP_ROOT}/stage"
+if [[ -n "${LABTETHER_SWIFT_SCRATCH_PATH:-}" ]]; then
+  if [[ "${LABTETHER_SWIFT_SCRATCH_PATH}" != /* \
+    || ! -d "${LABTETHER_SWIFT_SCRATCH_PATH}" \
+    || -L "${LABTETHER_SWIFT_SCRATCH_PATH}" ]]; then
+    fail "LABTETHER_SWIFT_SCRATCH_PATH must be an existing absolute, non-symlink directory"
+  fi
+  if path_is_within "${LABTETHER_SWIFT_SCRATCH_PATH}" "${REPO_ROOT}" \
+    || path_is_within "${LABTETHER_SWIFT_SCRATCH_PATH}" "${AGENT_REPO}"; then
+    fail "LABTETHER_SWIFT_SCRATCH_PATH must be outside both source repositories"
+  fi
+  SWIFT_TEST_SCRATCH="${LABTETHER_SWIFT_SCRATCH_PATH}"
+  SWIFT_RELEASE_SCRATCH="${LABTETHER_SWIFT_SCRATCH_PATH}"
+else
+  mkdir -m 700 "${TEMP_ROOT}/swift-test" "${TEMP_ROOT}/swift-release"
+  SWIFT_TEST_SCRATCH="${TEMP_ROOT}/swift-test"
+  SWIFT_RELEASE_SCRATCH="${TEMP_ROOT}/swift-release"
+fi
 
 printf 'Running pinned source gates for %s.\n' "${TAG}"
-(cd "${REPO_ROOT}" && swift test --scratch-path "${TEMP_ROOT}/swift-test")
+(cd "${REPO_ROOT}" && swift test --parallel --scratch-path "${SWIFT_TEST_SCRATCH}")
 (
   cd "${AGENT_REPO}"
-  go test ./...
   go test -race ./...
   go vet ./...
 )
@@ -143,7 +159,7 @@ LABTETHER_AGENT_REPO="${AGENT_REPO}" \
 LABTETHER_AGENT_VERSION="${TAG}" \
 LABTETHER_APP_VERSION="${TAG#v}" \
 LABTETHER_APP_BUILD_NUMBER="${BUILD_NUMBER}" \
-LABTETHER_SWIFT_SCRATCH_PATH="${TEMP_ROOT}/swift-release" \
+LABTETHER_SWIFT_SCRATCH_PATH="${SWIFT_RELEASE_SCRATCH}" \
   "${SCRIPT_DIR}/build-app.sh" --configuration release --universal \
     --output-dir "${TEMP_ROOT}/stage" --no-sign
 check_sources
@@ -156,7 +172,7 @@ write_release_provenance "${RECORD_PATH}" "${TAG}" "${WRAPPER_COMMIT}" "${AGENT_
 chmod 0644 "${RECORD_PATH}"
 xattr -cr "${APP_PATH}"
 
-(cd "${TEMP_ROOT}/stage" && COPYFILE_DISABLE=1 tar -czf "${TEMP_ROOT}/${UNSIGNED_NAME}" "LabTether Agent.app") \
+(cd "${TEMP_ROOT}/stage" && COPYFILE_DISABLE=1 tar -cf - "LabTether Agent.app" | gzip -1 >"${TEMP_ROOT}/${UNSIGNED_NAME}") \
   || fail "writing the unsigned app archive failed"
 mv -n -- "${TEMP_ROOT}/${UNSIGNED_NAME}" "${OUTPUT_DIR}/${UNSIGNED_NAME}"
 [[ -f "${OUTPUT_DIR}/${UNSIGNED_NAME}" && ! -L "${OUTPUT_DIR}/${UNSIGNED_NAME}" ]] \
