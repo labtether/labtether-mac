@@ -201,7 +201,7 @@ done
 grep -Fq -- '--require-signature --no-run' "${SIGNING_COMMON}" \
   || fail "signing must check the app without starting it"
 for no_run_script in "${CI_SIGN}" "${LOCAL_PUBLISH}"; do
-  grep -Eq '^  --no-run$' "${no_run_script}" \
+  grep -Eq '^ +(  )?--no-run$' "${no_run_script}" \
     || fail "a step that holds a secret or token must verify without starting the app"
 done
 cleanup_line="$(grep -n '^remove_signing_material$' "${CI_SIGN}" | cut -d: -f1)"
