@@ -125,6 +125,8 @@ verify_assets_against_checksums() {
   local line_pattern='^([0-9a-f]{64})  (.+)$'
   local archive_digest=""
   local dmg_digest=""
+  local prov_entry
+  local plist_entry
   local prov_path
   local plist_path
   local app_version
@@ -158,14 +160,15 @@ verify_assets_against_checksums() {
   chmod 700 "${VERIFY_TEMP_DIR}"
   check_app_archive_entries "${ARCHIVE_PATH}" "${VERIFY_TEMP_DIR}"
 
-  prov_path="${VERIFY_TEMP_DIR}/release-provenance.json"
-  plist_path="${VERIFY_TEMP_DIR}/Info.plist"
-  tar -xOzf "${ARCHIVE_PATH}" "LabTether Agent.app/Contents/Resources/release-provenance.json" >"${prov_path}" \
-    || fail "release provenance record could not be extracted"
-  tar -xOzf "${ARCHIVE_PATH}" "LabTether Agent.app/Contents/Info.plist" >"${plist_path}" \
-    || fail "app Info.plist could not be extracted"
-  [[ -s "${prov_path}" && -s "${plist_path}" ]] \
-    || fail "release provenance record or Info.plist is empty"
+  prov_entry="LabTether Agent.app/Contents/Resources/release-provenance.json"
+  plist_entry="LabTether Agent.app/Contents/Info.plist"
+  tar -xzf "${ARCHIVE_PATH}" -C "${VERIFY_TEMP_DIR}" "${prov_entry}" "${plist_entry}" \
+    || fail "release provenance record or app Info.plist could not be extracted"
+  prov_path="${VERIFY_TEMP_DIR}/${prov_entry}"
+  plist_path="${VERIFY_TEMP_DIR}/${plist_entry}"
+  [[ -f "${prov_path}" && ! -L "${prov_path}" && -s "${prov_path}" \
+    && -f "${plist_path}" && ! -L "${plist_path}" && -s "${plist_path}" ]] \
+    || fail "release provenance record or Info.plist is missing, a symlink, or empty"
   jq -e \
     --arg tag "${TAG}" \
     --arg wrapper "${WRAPPER_COMMIT}" \

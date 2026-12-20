@@ -36,7 +36,7 @@ final class HubSSHKeyRemoverTests: XCTestCase {
     }
 
     func testHungAgentIsStoppedAndReported() throws {
-        let agent = try fakeAgent("sleep 30")
+        let agent = try fakeAgent("exec /bin/sleep 30")
         guard case .failed = run(agent, timeout: 0.5) else { return XCTFail("expected a failure") }
     }
 

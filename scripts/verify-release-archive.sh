@@ -82,8 +82,7 @@ esac
 WORK_DIR="$(mktemp -d "${TEMP_BASE%/}/labtether-mac-verify.XXXXXX")"
 chmod 700 "${WORK_DIR}"
 mkdir -m 700 "${WORK_DIR}/list" "${WORK_DIR}/extract"
-check_app_archive_entries "${ARCHIVE}" "${WORK_DIR}/list"
-extract_app_archive "${ARCHIVE}" "${WORK_DIR}/extract"
+check_and_extract_app_archive "${ARCHIVE}" "${WORK_DIR}/list" "${WORK_DIR}/extract"
 APP_PATH="${WORK_DIR}/extract/LabTether Agent.app"
 check_app_release_record "${APP_PATH}" "${TAG}" "${WRAPPER_COMMIT}" "${AGENT_COMMIT}"
 

@@ -52,6 +52,14 @@ done
 
 grep -Eq '^[[:space:]]+contents:[[:space:]]+read[[:space:]]*$' "${WORKFLOW}" \
   || fail "tag verification workflow must have read-only contents permission"
+grep -Fq 'runs-on: ubuntu-latest' "${WORKFLOW}" \
+  || fail "tag verification workflow must run on ubuntu-latest"
+grep -Fq './scripts/test-release-policy.sh --static-only' "${WORKFLOW}" \
+  || fail "tag verification workflow must run static release policy checks"
+for required_input_check in 'repo_has_forbidden_release_input .' 'repo_has_forbidden_release_input agent-core'; do
+  grep -Fq "${required_input_check}" "${WORKFLOW}" \
+    || fail "tag verification workflow must check forbidden release inputs in both checkouts"
+done
 [[ "$(grep -Ec '^[[:space:]]+fetch-depth:[[:space:]]+0[[:space:]]*$' "${WORKFLOW}")" == "2" ]] \
   || fail "both release source checkouts must fetch tags explicitly"
 # These are literal workflow commands, not shell expansions in this policy test.
@@ -82,7 +90,7 @@ if grep -Eiq 'secrets\.|base64|security[[:space:]]+(import|create-keychain|delet
 fi
 
 for required_unsigned_text in 'go test -race ./...' 'go vet ./...' \
-  'swift test --scratch-path' 'write_release_provenance' 'repo_has_forbidden_release_input' \
+  'swift test --parallel --scratch-path' 'write_release_provenance' 'repo_has_forbidden_release_input' \
   '--no-sign'; do
   grep -Fq -- "${required_unsigned_text}" "${PREPARE_UNSIGNED}" \
     || fail "unsigned preparation is missing a required release gate"

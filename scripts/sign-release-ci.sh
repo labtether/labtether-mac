@@ -146,8 +146,7 @@ NOTARY_DIR="${TEMP_ROOT}/notary"
 ASSET_DIR="${TEMP_ROOT}/assets"
 mkdir -m 700 "${STAGE_DIR}" "${NOTARY_DIR}" "${ASSET_DIR}" "${TEMP_ROOT}/list" "${TEMP_ROOT}/ca"
 
-check_app_archive_entries "${UNSIGNED_INPUT}" "${TEMP_ROOT}/list"
-extract_app_archive "${UNSIGNED_INPUT}" "${STAGE_DIR}"
+check_and_extract_app_archive "${UNSIGNED_INPUT}" "${TEMP_ROOT}/list" "${STAGE_DIR}"
 check_app_release_record "${STAGE_DIR}/LabTether Agent.app" "${TAG}" "${WRAPPER_COMMIT}" "${AGENT_COMMIT}"
 
 # Temporary keychain with a random password, first in the user search list.

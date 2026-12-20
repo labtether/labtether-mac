@@ -116,7 +116,7 @@ repo_has_forbidden_release_input "${REPO_ROOT}" \
 repo_has_forbidden_release_input "${AGENT_REPO}" \
   && fail "agent source contains a tracked symlink or certificate/key file"
 
-for command_name in git go lipo plutil swift tar xattr; do
+for command_name in git go gzip lipo plutil swift tar xattr; do
   command -v "${command_name}" >/dev/null 2>&1 || fail "a required release build command is unavailable"
 done
 [[ "$(go version)" == "go version go1.27.3 "* ]] || fail "the Go release builder must be go1.27.3"
@@ -147,7 +147,7 @@ else
 fi
 
 printf 'Running pinned source gates for %s.\n' "${TAG}"
-(cd "${REPO_ROOT}" && swift test --scratch-path "${SWIFT_TEST_SCRATCH}")
+(cd "${REPO_ROOT}" && swift test --parallel --scratch-path "${SWIFT_TEST_SCRATCH}")
 (
   cd "${AGENT_REPO}"
   go test -race ./...
@@ -172,7 +172,7 @@ write_release_provenance "${RECORD_PATH}" "${TAG}" "${WRAPPER_COMMIT}" "${AGENT_
 chmod 0644 "${RECORD_PATH}"
 xattr -cr "${APP_PATH}"
 
-(cd "${TEMP_ROOT}/stage" && COPYFILE_DISABLE=1 tar -czf "${TEMP_ROOT}/${UNSIGNED_NAME}" "LabTether Agent.app") \
+(cd "${TEMP_ROOT}/stage" && COPYFILE_DISABLE=1 tar -cf - "LabTether Agent.app" | gzip -1 >"${TEMP_ROOT}/${UNSIGNED_NAME}") \
   || fail "writing the unsigned app archive failed"
 mv -n -- "${TEMP_ROOT}/${UNSIGNED_NAME}" "${OUTPUT_DIR}/${UNSIGNED_NAME}"
 [[ -f "${OUTPUT_DIR}/${UNSIGNED_NAME}" && ! -L "${OUTPUT_DIR}/${UNSIGNED_NAME}" ]] \

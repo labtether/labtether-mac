@@ -10,6 +10,7 @@ VOLUME_NAME="LabTether Agent"
 APP_PATH=""
 OUTPUT_PATH=""
 WORK_DIR=""
+SKIP_VERIFY=false
 ZLIB_LEVEL="${LABTETHER_DMG_ZLIB_LEVEL:-9}"
 
 cleanup() {
@@ -27,9 +28,10 @@ fail() {
 
 usage() {
   printf '%s\n' \
-    'Usage: scripts/build-dmg.sh --app "PATH/LabTether Agent.app" --output PATH.dmg' \
+    'Usage: scripts/build-dmg.sh --app "PATH/LabTether Agent.app" --output PATH.dmg [--skip-verify]' \
     '' \
     'The output file must not exist yet. Its folder must exist.' \
+    '--skip-verify omits hdiutil verify when a caller verifies the final image afterwards.' \
     'Set LABTETHER_DMG_ZLIB_LEVEL (1-9, default 9) to override compression level.' >&2
 }
 
@@ -37,6 +39,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --app) APP_PATH="${2:?--app requires a value}"; shift 2 ;;
     --output) OUTPUT_PATH="${2:?--output requires a value}"; shift 2 ;;
+    --skip-verify) SKIP_VERIFY=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -79,7 +82,9 @@ until hdiutil create -quiet \
   rm -f -- "${IMAGE_PATH}"
   sleep 2
 done
-hdiutil verify -quiet "${IMAGE_PATH}" || fail "the new disk image did not pass hdiutil verify"
+if [[ "${SKIP_VERIFY}" != "true" ]]; then
+  hdiutil verify -quiet "${IMAGE_PATH}" || fail "the new disk image did not pass hdiutil verify"
+fi
 
 mv -n -- "${IMAGE_PATH}" "${OUTPUT_PATH}"
 [[ ! -e "${IMAGE_PATH}" && -f "${OUTPUT_PATH}" && ! -L "${OUTPUT_PATH}" ]] \

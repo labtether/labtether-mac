@@ -11,10 +11,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+# Lightweight tag integrity check on Linux. Full Swift/Go tests, universal
+# bundle build, and disk image checks run in signed-release.yml (build job)
+# and in ci.yml on main before tagging.
 jobs:
   verify-source:
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,12 +33,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: '1.27.3'
-          cache: true
-          cache-dependency-path: agent-core/go.sum
-
       - name: Verify matching immutable source tags
         run: |
           set -euo pipefail
@@ -45,54 +42,25 @@ jobs:
           test "$(git -C agent-core rev-parse HEAD)" = \
             "$(git -C agent-core rev-list -n 1 "refs/tags/${GITHUB_REF_NAME}")"
 
-      - name: Enforce release isolation policy
-        run: ./scripts/test-release-policy.sh
-
-      - name: Run Swift tests
-        run: |
-          mkdir -p "${RUNNER_TEMP}/swift-tests"
-          swift test --scratch-path "${RUNNER_TEMP}/swift-tests"
-
-      - name: Run bundled agent gates
-        working-directory: agent-core
-        run: |
-          go test -race ./...
-          go vet ./...
-
-      - name: Build and validate unsigned universal source artifact
-        env:
-          LABTETHER_AGENT_REPO: ${{ github.workspace }}/agent-core
-          LABTETHER_AGENT_VERSION: ${{ github.ref_name }}
-          LABTETHER_APP_VERSION: ${{ github.ref_name }}
-          LABTETHER_APP_BUILD_NUMBER: ${{ github.run_number }}
-          LABTETHER_SWIFT_SCRATCH_PATH: ${{ runner.temp }}/swift-release
-        run: |
-          mkdir -p "${LABTETHER_SWIFT_SCRATCH_PATH}" "${RUNNER_TEMP}/source-verification"
-          LABTETHER_APP_VERSION="${LABTETHER_APP_VERSION#v}" \
-            ./scripts/build-app.sh \
-              --configuration release \
-              --universal \
-              --output-dir "${RUNNER_TEMP}/source-verification" \
-              --no-sign
-
-      # Proves the tagged disk image builds and holds exactly the app. The
-      # release disk image is rebuilt from the notarized app on the release Mac.
-      - name: Build and check the unsigned disk image
+      - name: Check forbidden release inputs
         run: |
           set -euo pipefail
-          out="${RUNNER_TEMP}/source-verification-disk-image"
-          mkdir -p "${out}"
-          ./scripts/build-dmg.sh \
-            --app "${RUNNER_TEMP}/source-verification/LabTether Agent.app" \
-            --output "${out}/labtether-agent-macos-universal.dmg"
-          (cd "${out}" && shasum -a 256 labtether-agent-macos-universal.dmg > labtether-agent-macos-universal.dmg.sha256)
-          ./scripts/verify-release-dmg.sh \
-            --dmg "${out}/labtether-agent-macos-universal.dmg" \
-            --checksum "${out}/labtether-agent-macos-universal.dmg.sha256" \
-            --app "${RUNNER_TEMP}/source-verification/LabTether Agent.app" \
-            --skip-verify
+          # shellcheck source=scripts/release-source-policy.sh
+          source ./scripts/release-source-policy.sh
+          if repo_has_forbidden_release_input .; then
+            echo "wrapper source contains a tracked symlink or certificate/key file" >&2
+            exit 1
+          fi
+          if repo_has_forbidden_release_input agent-core; then
+            echo "agent source contains a tracked symlink or certificate/key file" >&2
+            exit 1
+          fi
+
+      - name: Enforce static release isolation policy
+        run: ./scripts/test-release-policy.sh --static-only
 
       - name: Confirm source checkouts stayed clean
         run: |
+          set -euo pipefail
           test "$(git status --porcelain=v1 --untracked-files=all)" = "?? agent-core/"
           test -z "$(git -C agent-core status --porcelain=v1 --untracked-files=all)"

@@ -17,15 +17,10 @@ DMG_CHECKSUM_NAME="${DMG_NAME}.sha256"
 RELEASE_ASSET_NAMES=("${ARCHIVE_NAME}" "${CHECKSUM_NAME}" "${DMG_NAME}" "${DMG_CHECKSUM_NAME}")
 MOVED_OUTPUTS=()
 
-# Fails unless the gzip tar archive holds only "LabTether Agent.app" made of
-# regular files and directories, with no unsafe or duplicate paths.
-check_app_archive_entries() {
-  local archive="$1"
-  local work_dir="$2"
-  local entry_list="${work_dir}/entries.txt"
-  local detail_list="${work_dir}/entry-details.txt"
+_check_tar_detail_list() {
+  local detail_list="$1"
+  local entry_list="$2"
   local entry
-  LC_ALL=C tar -tvzf "${archive}" >"${detail_list}" || fail "archive could not be listed"
   [[ -s "${detail_list}" ]] || fail "archive is empty"
   if awk 'substr($1, 1, 1) != "d" && substr($1, 1, 1) != "-" { found=1 } END { exit(found ? 0 : 1) }' "${detail_list}"; then
     fail "archive contains a link or special-file entry"
@@ -65,13 +60,31 @@ check_app_archive_entries() {
   done <"${entry_list}"
 }
 
-# Extracts a checked app archive into an empty directory and fails when the
-# result holds anything but one regular app bundle without links.
-extract_app_archive() {
+# Fails unless the gzip tar archive holds only "LabTether Agent.app" made of
+# regular files and directories, with no unsafe or duplicate paths.
+check_app_archive_entries() {
   local archive="$1"
-  local destination="$2"
+  local work_dir="$2"
+  local detail_list="${work_dir}/entry-details.txt"
+  LC_ALL=C tar -tvzf "${archive}" >"${detail_list}" || fail "archive could not be listed"
+  _check_tar_detail_list "${detail_list}" "${work_dir}/entries.txt"
+}
+
+# Decompresses the app archive once into work_dir, validates every entry before
+# extraction, extracts it into destination, and verifies the extracted bundle
+# holds one regular app bundle without symlinks or hard-linked files.
+check_and_extract_app_archive() {
+  local archive="$1"
+  local work_dir="$2"
+  local destination="$3"
+  local raw_tar="${work_dir}/archive.tar"
+  local detail_list="${work_dir}/entry-details.txt"
   local app="${destination}/LabTether Agent.app"
-  tar -xzf "${archive}" -C "${destination}" || fail "archive could not be extracted"
+  gzip -dc "${archive}" >"${raw_tar}" || fail "archive could not be decompressed"
+  LC_ALL=C tar -tvf "${raw_tar}" >"${detail_list}" || fail "archive could not be listed"
+  _check_tar_detail_list "${detail_list}" "${work_dir}/entries.txt"
+  tar -xf "${raw_tar}" -C "${destination}" || fail "archive could not be extracted"
+  rm -f -- "${raw_tar}"
   [[ -d "${app}" && ! -L "${app}" ]] || fail "archive did not produce one regular app bundle"
   if find "${app}" -type l -print -quit | grep -q .; then
     fail "extracted app contains a symlink"
@@ -161,7 +174,9 @@ sign_and_package_release() {
 
   # The disk image holds the stapled app. It gets its own Developer ID
   # signature, notarization and stapled ticket, so it opens without a warning.
-  "${SCRIPT_DIR}/build-dmg.sh" --app "${app}" --output "${ASSET_DIR}/${DMG_NAME}" >/dev/null \
+  # --skip-verify: verify-release-archive.sh runs verify-release-dmg.sh on the
+  # signed and stapled disk image immediately afterwards (without --skip-verify).
+  "${SCRIPT_DIR}/build-dmg.sh" --app "${app}" --output "${ASSET_DIR}/${DMG_NAME}" --skip-verify >/dev/null \
     || fail "building the disk image failed"
   codesign_release_item "${ASSET_DIR}/${DMG_NAME}" || fail "signing the disk image failed"
   printf 'Waiting for Apple to notarize the disk image.\n'

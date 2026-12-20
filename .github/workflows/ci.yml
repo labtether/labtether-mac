@@ -110,8 +110,9 @@ jobs:
           printf '%s\n' "${version}"
           hash="$(printf '%s\n' "${version}" | shasum -a 256 | awk '{ print $1 }')"
           echo "hash=${hash}" >> "${GITHUB_OUTPUT}"
-      - name: Cache SwiftPM builds
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore SwiftPM builds cache
+        id: swift-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .build
@@ -129,6 +130,14 @@ jobs:
       # Separate scratch path keeps it from invalidating `.build`.
       - name: Build the Mac App Store edition
         run: swift build -Xswiftc -DLABTETHER_STORE --scratch-path .build-store
+      - name: Save SwiftPM builds cache
+        if: github.event_name != 'pull_request' && steps.swift-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .build
+            .build-store
+          key: ${{ steps.swift-cache.outputs.cache-primary-key }}
 
   mac-installed-app:
     name: Contract / Installed macOS application bundle
